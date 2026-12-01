@@ -20,6 +20,17 @@ android {
     }
 }
 
+tasks.register<Copy>("prepareAppIcon") {
+    from(rootProject.file("app_logo.webp"))
+    into(layout.projectDirectory.dir("src/main/res/drawable-nodpi"))
+    rename { "app_logo.webp" }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("prepareAppIcon")
+}
+
 dependencies {
     implementation("androidx.webkit:webkit:1.18.0")
+    implementation("androidx.documentfile:documentfile:1.0.1")
 }
