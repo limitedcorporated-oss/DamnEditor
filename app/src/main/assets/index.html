@@ -3,72 +3,84 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light dark">
   <title>DamnEditor</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark">D</span><span>DamnEditor</span></div>
-    <div class="project-name" id="project-name">Untitled project</div>
-    <button class="toolbar-button" id="new-project" type="button">+ New</button>
-    <button class="toolbar-button" id="projects-button" type="button">Project manager</button>
-    <input id="project-file" type="file" accept=".json,.damnproject.json,application/json" hidden />
-    <dialog id="projects-dialog" class="project-dialog">
-      <h2>Projects</h2>
-      <select id="project-select" aria-label="Select project"></select>
-      <div class="project-actions">
-        <button id="rename-project" type="button">Rename</button>
-        <button id="delete-project" type="button">Delete</button>
-      </div>
-      <div class="project-actions">
-        <button id="export-project" type="button">Export JSON</button>
-        <button id="import-project" type="button">Import JSON</button>
-      </div>
-      <button id="close-projects" class="dialog-close" type="button">Close</button>
-    </dialog>
-    <button id="dictionary-button" class="toolbar-button dictionary-button" type="button">Dictionary</button>
-    <dialog id="dictionary-dialog" class="dictionary-dialog">
-      <div class="dictionary-header">
-        <div><h2>Code Dictionary</h2><p>HTML, CSS &amp; JavaScript reference</p></div>
-        <button id="close-dictionary" class="dialog-close-icon" type="button" aria-label="Close dictionary">×</button>
-      </div>
-      <nav class="dictionary-tabs" aria-label="Dictionary language">
-        <button class="dictionary-tab active" data-dictionary="html" type="button">HTML</button>
-        <button class="dictionary-tab" data-dictionary="css" type="button">CSS</button>
-        <button class="dictionary-tab" data-dictionary="javascript" type="button">JavaScript</button>
-      </nav>
-      <input id="dictionary-search" class="dictionary-search" type="search" placeholder="Search syntax or description..." />
-      <div id="dictionary-list" class="dictionary-list"></div>
-    </dialog>
+    <div class="document-meta"><span class="project-name">My first project</span><span class="separator">/</span><strong id="current-file-name">index.html</strong></div>
+    <button class="files-toggle" id="files-toggle" type="button" aria-expanded="false" aria-controls="files-panel">Files</button>
+    <button class="dictionary-toggle" id="dictionary-toggle" type="button" aria-expanded="false" aria-controls="dictionary-panel">Dictionary</button>
+    <div class="save-state" id="save-state" role="status" aria-live="polite"><span class="state-dot"></span><span id="save-label">Saved</span></div>
   </header>
 
   <main class="workspace" id="workspace">
-    <section class="editor-panel" aria-label="Code editor">
-      <div class="panel-heading">
-        <span>EDITOR</span>
-        <span class="file-label" id="file-label">index.html</span>
-      </div>
-      <nav class="tabs" aria-label="Code files">
-        <button class="tab active" data-language="html" type="button">HTML</button>
-        <button class="tab" data-language="css" type="button">CSS</button>
-        <button class="tab" data-language="javascript" type="button">JS</button>
-      </nav>
-      <div class="code-area">
-        <div id="editor-html" class="code-editor"></div>
-        <div id="editor-css" class="code-editor hidden"></div>
-        <div id="editor-javascript" class="code-editor hidden"></div>
-      </div>
-      <div class="editor-footer"><span id="save-status">Ready</span><span>UTF-8</span></div>
+    <section class="pane editor-pane" aria-label="HTML editor">
+      <div class="pane-heading"><span>index.html</span><span class="language-label">HTML</span></div>
+      <div id="editor-host" class="editor-host"></div>
     </section>
-
-    <div class="resize-handle" id="resize-handle" role="separator" aria-label="Resize editor and preview" aria-orientation="horizontal" tabindex="0"></div>
-
-    <section class="preview-panel" aria-label="Live preview">
-      <div class="panel-heading"><span>PREVIEW</span><span class="preview-status"><i></i> LOCAL</span></div>
-      <iframe id="preview" title="Live webpage preview" sandbox="allow-scripts"></iframe>
+    <div class="splitter" id="splitter" role="separator" aria-label="Resize editor and preview" aria-orientation="horizontal" tabindex="0"></div>
+    <section class="pane preview-pane" aria-label="Live preview">
+      <div class="pane-heading"><span>Preview</span><div class="preview-tools"><button class="console-toggle" id="console-toggle" type="button" aria-expanded="false" aria-controls="preview-console">Console <span id="console-count">0</span></button><span class="live-label"><span></span>Live</span></div></div>
+      <iframe id="preview" title="Live HTML preview" sandbox="allow-scripts allow-forms allow-modals allow-popups"></iframe>
+      <section class="preview-console" id="preview-console" aria-label="JavaScript console" hidden>
+        <div class="console-heading"><strong>Console</strong><div><button id="console-clear" type="button">Clear</button><button id="console-close" type="button" aria-label="Tutup console">×</button></div></div>
+        <div class="console-output" id="console-output" role="log" aria-live="polite" aria-relevant="additions text"></div>
+      </section>
+      <div class="preview-error" id="preview-error" hidden></div>
     </section>
   </main>
+  <section class="files-panel" id="files-panel" role="dialog" aria-modal="false" aria-label="Project files" hidden>
+    <div class="files-header">
+      <div><strong>Project Files</strong><span>My first project · internal storage</span></div>
+      <button id="files-close" class="files-close" type="button" aria-label="Tutup file explorer">×</button>
+    </div>
+    <form class="new-file-form" id="new-file-form">
+      <input id="new-file-name" type="text" maxlength="80" placeholder="Nama file, contoh: style.css" autocomplete="off" aria-label="Nama file baru" required>
+      <button type="submit">New file</button>
+    </form>
+    <div class="files-list" id="files-list" role="list" aria-label="Daftar file proyek"></div>
+    <div class="files-footer" id="files-footer">Files are stored in DamnEditor private project storage.</div>
+  </section>
+  <section class="dictionary-panel" id="dictionary-panel" role="dialog" aria-modal="false" aria-label="HTML CSS JavaScript dictionary" hidden>
+    <div class="dictionary-header">
+      <div><strong>Developer Dictionary</strong><span>Referensi HTML · CSS · JavaScript · Colors</span></div>
+      <button id="dictionary-close" class="dictionary-close" type="button" aria-label="Tutup dictionary">×</button>
+    </div>
+    <div class="dictionary-tabs" id="dictionary-tabs" role="tablist" aria-label="Kategori dictionary">
+      <button type="button" role="tab" data-category="HTML" aria-selected="true" class="active">HTML</button>
+      <button type="button" role="tab" data-category="CSS" aria-selected="false">CSS</button>
+      <button type="button" role="tab" data-category="JavaScript" aria-selected="false">JavaScript</button>
+      <button type="button" role="tab" data-category="Colors" aria-selected="false">Colors</button>
+    </div>
+    <label class="dictionary-search-wrap">
+      <span aria-hidden="true">⌕</span>
+      <input id="dictionary-search" type="search" placeholder="Cari properti, tag, fungsi, atau warna..." autocomplete="off">
+    </label>
+    <div class="dictionary-color-tools" id="dictionary-color-tools" hidden>
+      <label class="dictionary-picker-label" for="dictionary-color-picker">Pilih warna</label>
+      <input id="dictionary-color-picker" type="color" value="#6495ed">
+      <div class="dictionary-color-input-wrap">
+        <span id="dictionary-color-preview"></span>
+        <input id="dictionary-color-value" type="text" value="#6495ed" readonly aria-label="Nilai warna terpilih">
+      </div>
+      <label class="dictionary-opacity-control" for="dictionary-color-opacity"><span>Opacity</span><input id="dictionary-color-opacity" type="range" min="0" max="1" step="0.05" value="1"><output id="dictionary-opacity-label">1.00</output></label>
+      <select id="dictionary-color-format" aria-label="Format warna untuk disisipkan">
+        <option value="hex">HEX</option>
+        <option value="rgb">RGB</option>
+        <option value="rgba">RGBA</option>
+        <option value="hsl">HSL</option>
+        <option value="hsla">HSLA</option>
+      </select>
+    </div>
+    <div class="dictionary-content">
+      <div class="dictionary-list" id="dictionary-list" aria-label="Daftar referensi"></div>
+      <article class="dictionary-detail" id="dictionary-detail" aria-live="polite"></article>
+    </div>
+    <div class="dictionary-toast" id="dictionary-toast" role="status" aria-live="polite" hidden></div>
+  </section>
   <script src="editor.bundle.js"></script>
 </body>
 </html>

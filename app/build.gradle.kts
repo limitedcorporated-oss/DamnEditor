@@ -18,19 +18,22 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    sourceSets {
+        getByName("main").res.srcDir("$buildDir/generated/damnEditorRes")
+    }
 }
 
-tasks.register<Copy>("prepareAppIcon") {
+dependencies {
+    implementation("androidx.webkit:webkit:1.14.0")
+}
+
+tasks.register<Copy>("prepareDamnEditorIcon") {
     from(rootProject.file("app_logo.webp"))
-    into(layout.projectDirectory.dir("src/main/res/drawable-nodpi"))
+    into(layout.buildDirectory.dir("generated/damnEditorRes/drawable-nodpi"))
     rename { "app_logo.webp" }
 }
 
 tasks.named("preBuild").configure {
-    dependsOn("prepareAppIcon")
-}
-
-dependencies {
-    implementation("androidx.webkit:webkit:1.18.0")
-    implementation("androidx.documentfile:documentfile:1.0.1")
+    dependsOn("prepareDamnEditorIcon")
 }
