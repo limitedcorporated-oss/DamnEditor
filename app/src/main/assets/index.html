@@ -18,13 +18,39 @@
 
   <main class="workspace" id="workspace">
     <section class="pane editor-pane" aria-label="HTML editor">
-      <div class="pane-heading"><span>index.html</span><span class="language-label">HTML</span></div>
+      <div class="pane-heading"><span id="active-editor-file">index.html</span><span class="language-label" id="active-language">HTML</span></div>
+      <div class="code-tools" id="code-tools" role="toolbar" aria-label="Coding shortcuts">
+        <button type="button" data-code-insert="{}" data-cursor-offset="-1" aria-label="Insert braces">{ }</button>
+        <button type="button" data-code-insert="()" data-cursor-offset="-1" aria-label="Insert parentheses">( )</button>
+        <button type="button" data-code-insert="[]" data-cursor-offset="-1" aria-label="Insert brackets">[ ]</button>
+        <button type="button" data-code-insert="&lt;&gt;" data-cursor-offset="-1" aria-label="Insert angle brackets">&lt; &gt;</button>
+        <button type="button" data-code-insert="&quot;&quot;" data-cursor-offset="-1" aria-label="Insert quotes">" "</button>
+        <button type="button" data-code-insert="' '" data-cursor-offset="-1" aria-label="Insert single quotes">' '</button>
+        <button type="button" data-code-insert=";" data-cursor-offset="0" aria-label="Insert semicolon">;</button>
+        <button type="button" data-code-insert=":" data-cursor-offset="0" aria-label="Insert colon">:</button>
+        <button type="button" data-code-insert="=" data-cursor-offset="0" aria-label="Insert equals">=</button>
+        <button type="button" data-code-insert="/" data-cursor-offset="0" aria-label="Insert slash">/</button>
+        <span class="code-tools-divider"></span>
+        <button type="button" id="code-undo" aria-label="Undo" title="Undo">↶</button>
+        <button type="button" id="code-redo" aria-label="Redo" title="Redo">↷</button>
+        <button type="button" id="code-find" aria-label="Find and replace in code" title="Find & Replace">⌕</button>
+        <button type="button" id="code-complete" aria-label="Show code suggestions" title="Autocomplete">Auto</button>
+      </div>
       <div id="editor-host" class="editor-host"></div>
     </section>
     <div class="splitter" id="splitter" role="separator" aria-label="Resize editor and preview" aria-orientation="horizontal" tabindex="0"></div>
     <section class="pane preview-pane" aria-label="Live preview">
       <div class="pane-heading"><span>Preview</span><div class="preview-tools"><button class="console-toggle" id="console-toggle" type="button" aria-expanded="false" aria-controls="preview-console">Console <span id="console-count">0</span></button><span class="live-label"><span></span>Live</span></div></div>
-      <iframe id="preview" title="Live HTML preview" sandbox="allow-scripts allow-forms allow-modals allow-popups"></iframe>
+      <div class="preview-viewport-tools" role="toolbar" aria-label="Preview viewport">
+        <button type="button" data-viewport-size="fit" aria-pressed="true">Fit</button>
+        <button type="button" data-viewport-size="375x812" aria-pressed="false">Mobile</button>
+        <button type="button" data-viewport-size="768x1024" aria-pressed="false">Tablet</button>
+        <button type="button" data-viewport-size="1280x800" aria-pressed="false">Desktop</button>
+        <button type="button" id="preview-refresh" aria-label="Refresh preview" title="Refresh preview">↻</button>
+      </div>
+      <div class="preview-stage" id="preview-stage">
+        <iframe id="preview" title="Live HTML preview" sandbox="allow-scripts allow-same-origin allow-forms allow-modals"></iframe>
+      </div>
       <section class="preview-console" id="preview-console" aria-label="JavaScript console" hidden>
         <div class="console-heading"><strong>Console</strong><div><button id="console-clear" type="button">Clear</button><button id="console-close" type="button" aria-label="Tutup console">×</button></div></div>
         <div class="console-output" id="console-output" role="log" aria-live="polite" aria-relevant="additions text"></div>
@@ -34,15 +60,30 @@
   </main>
   <section class="files-panel" id="files-panel" role="dialog" aria-modal="false" aria-label="Project files" hidden>
     <div class="files-header">
-      <div><strong>Project Files</strong><span>My first project · internal storage</span></div>
+      <div><strong>Project Files</strong><span id="storage-location">Internal app storage · private fallback</span></div>
       <button id="files-close" class="files-close" type="button" aria-label="Tutup file explorer">×</button>
     </div>
+    <div class="project-manager" aria-label="Project manager">
+      <label class="project-manager-select" for="project-select"><span>Project</span><select id="project-select" aria-label="Active project"></select></label>
+      <div class="project-manager-actions">
+        <button type="button" id="project-new-button">New</button>
+        <button type="button" id="project-rename-button">Rename</button>
+        <button type="button" id="project-delete-button">Delete</button>
+      </div>
+    </div>
     <form class="new-file-form" id="new-file-form">
-      <input id="new-file-name" type="text" maxlength="80" placeholder="Nama file, contoh: style.css" autocomplete="off" aria-label="Nama file baru" required>
+      <input id="new-file-name" type="text" maxlength="240" placeholder="Nama file, contoh: style.css atau assets/style.css" autocomplete="off" aria-label="Nama file baru" required>
       <button type="submit">New file</button>
+      <button type="button" id="new-folder-button">New folder</button>
     </form>
+    <div class="project-transfer" role="group" aria-label="Project storage and transfer">
+      <button type="button" id="choose-project-folder-button">Set local folder</button>
+      <button type="button" id="import-project-button">Import ZIP</button>
+      <button type="button" id="import-html-button">Import HTML</button>
+      <button type="button" id="export-project-button">Export ZIP</button>
+    </div>
     <div class="files-list" id="files-list" role="list" aria-label="Daftar file proyek"></div>
-    <div class="files-footer" id="files-footer">Files are stored in DamnEditor private project storage.</div>
+    <div class="files-footer" id="files-footer">Pilih folder DamnEditor untuk menggunakan penyimpanan bersama; proyek internal tetap menjadi cadangan.</div>
   </section>
   <section class="dictionary-panel" id="dictionary-panel" role="dialog" aria-modal="false" aria-label="HTML CSS JavaScript dictionary" hidden>
     <div class="dictionary-header">
@@ -67,7 +108,7 @@
         <input id="dictionary-color-value" type="text" value="#6495ed" readonly aria-label="Nilai warna terpilih">
       </div>
       <label class="dictionary-opacity-control" for="dictionary-color-opacity"><span>Opacity</span><input id="dictionary-color-opacity" type="range" min="0" max="1" step="0.05" value="1"><output id="dictionary-opacity-label">1.00</output></label>
-      <select id="dictionary-color-format" aria-label="Format warna untuk disisipkan">
+      <select id="dictionary-color-format" aria-label="Format warna untuk disalin">
         <option value="hex">HEX</option>
         <option value="rgb">RGB</option>
         <option value="rgba">RGBA</option>
