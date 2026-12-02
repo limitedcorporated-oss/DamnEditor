@@ -99,13 +99,9 @@ final class SafProjectStorage {
             if (existing.isFile()) return;
             throw new IllegalStateException("Nama index.html sudah digunakan oleh folder");
         }
-        DocumentFile entry = directory.createFile("text/html", "index.html");
-        if (entry == null) throw new IllegalStateException("Tidak dapat menyiapkan index.html");
         String starter = "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>My first page</title>\n</head>\n<body>\n  <h1>Hello, web.</h1>\n</body>\n</html>\n";
-        try (OutputStream output = resolver.openOutputStream(entry.getUri(), "wt")) {
-            if (output == null) throw new IllegalStateException("Penyedia penyimpanan tidak dapat menulis index.html");
-            output.write(starter.getBytes(StandardCharsets.UTF_8));
-        }
+        writeNewFile(directory, "text/html", "index.html", starter.getBytes(StandardCharsets.UTF_8),
+                "Tidak dapat menyiapkan index.html");
     }
 
     String getProjectsName() { return projectsDisplayPath; }
@@ -167,9 +163,7 @@ final class SafProjectStorage {
         String oldName = getProjectName();
         if (oldName.equals(name)) return name;
         if (projectsDirectory.findFile(name) != null) throw new IllegalArgumentException("Nama proyek sudah digunakan");
-        if (!projectDirectory.renameTo(name)) throw new IllegalStateException("Penyedia penyimpanan gagal mengubah nama proyek");
-        projectDirectory = projectsDirectory.findFile(name);
-        if (projectDirectory == null) throw new IllegalStateException("Proyek berganti nama tetapi tidak dapat dibuka kembali");
+        projectDirectory = renameAndResolve(projectsDirectory, projectDirectory, name, true);
         return name;
     }
 
@@ -183,10 +177,10 @@ final class SafProjectStorage {
         List<DocumentFile> entries = new ArrayList<>();
         int[] count = {0};
         collectDelete(project, name, deleted, entries, count, 0);
-        for (DocumentFile entry : entries) {
-            if (!entry.delete()) throw new IllegalStateException("Tidak dapat menghapus " + entry.getName());
+        deleteCollectedEntries(entries, "proyek " + name);
+        if (!project.delete()) {
+            throw new IllegalStateException("Isi proyek sudah dihapus, tetapi folder proyek masih tersisa: " + name);
         }
-        if (!project.delete()) throw new IllegalStateException("Tidak dapat menghapus proyek");
         return deleted;
     }
 
@@ -277,11 +271,31 @@ final class SafProjectStorage {
         String[] segments = validatePath(path);
         DocumentFile parent = ensureParent(segments);
         if (parent.findFile(segments[segments.length - 1]) != null) throw new IllegalArgumentException("Nama file sudah digunakan");
-        DocumentFile created = parent.createFile(mimeType(segments[segments.length - 1]), segments[segments.length - 1]);
-        if (created == null) throw new IllegalStateException("Tidak dapat membuat file");
-        try (OutputStream output = resolver.openOutputStream(created.getUri(), "wt")) {
-            if (output == null) throw new IllegalStateException("Penyedia penyimpanan tidak dapat menulis file");
-            output.write(bytes); output.flush();
+        writeNewFile(parent, mimeType(segments[segments.length - 1]),
+                segments[segments.length - 1], bytes, "Tidak dapat membuat file");
+    }
+
+    private DocumentFile writeNewFile(DocumentFile parent, String mimeType, String name,
+                                       byte[] bytes, String createError) throws Exception {
+        DocumentFile created = parent.createFile(mimeType, name);
+        if (created == null) throw new IllegalStateException(createError);
+        try {
+            try (OutputStream output = resolver.openOutputStream(created.getUri(), "wt")) {
+                if (output == null) throw new IllegalStateException("Penyedia penyimpanan tidak dapat menulis " + name);
+                output.write(bytes);
+                output.flush();
+            }
+            return created;
+        } catch (Exception error) {
+            try {
+                if (created.exists() && !created.delete() && created.exists()) {
+                    error.addSuppressed(new IllegalStateException(
+                            "File gagal tulis tidak dapat dibersihkan: " + name));
+                }
+            } catch (Exception cleanupError) {
+                error.addSuppressed(cleanupError);
+            }
+            throw error;
         }
     }
 
@@ -302,33 +316,95 @@ final class SafProjectStorage {
         if (current != null && !current.isFile()) throw new IllegalArgumentException("Path bukan file");
         DocumentFile temporary = parent.createFile(mimeType(name), ".de-saving-" + UUID.randomUUID());
         if (temporary == null) throw new IllegalStateException("Tidak dapat menyiapkan penyimpanan sementara");
-        DocumentFile backup = null;
+        String backupName = null;
         try {
             try (OutputStream output = resolver.openOutputStream(temporary.getUri(), "wt")) {
                 if (output == null) throw new IllegalStateException("Penyedia penyimpanan tidak dapat menulis file");
-                output.write(bytes); output.flush();
+                output.write(bytes);
+                output.flush();
             }
             if (current != null) {
-                String backupName = ".de-backup-" + UUID.randomUUID();
-                if (!current.renameTo(backupName)) throw new IllegalStateException("Penyimpanan aman gagal: penyedia tidak mendukung penggantian file");
-                backup = parent.findFile(backupName);
-                if (backup == null) {
-                    current.renameTo(name);
-                    throw new IllegalStateException("File cadangan tidak ditemukan; file lama dipulihkan");
+                backupName = ".de-backup-" + UUID.randomUUID();
+                if (!current.renameTo(backupName)) {
+                    throw new IllegalStateException("Penyimpanan aman gagal: penyedia tidak mendukung penggantian file");
+                }
+                DocumentFile backup = parent.findFile(backupName);
+                if (backup == null || !backup.isFile()) {
+                    throw new IllegalStateException("File lama telah dipindahkan, tetapi cadangannya tidak dapat diverifikasi. Jangan hapus file tersembunyi .de-backup secara manual.");
                 }
             }
             if (!temporary.renameTo(name)) {
-                if (backup != null) backup.renameTo(name);
-                throw new IllegalStateException("Tidak dapat menyelesaikan penyimpanan file");
+                if (backupName != null) {
+                    if (!restoreBackup(parent, backupName, name)) {
+                        throw new IllegalStateException("File baru gagal dipasang dan file lama belum dapat dipulihkan. Cadangan tetap disimpan sebagai " + backupName + ".");
+                    }
+                    backupName = null;
+                }
+                throw new IllegalStateException("Tidak dapat menyelesaikan penyimpanan file. File lama berhasil dipulihkan jika sebelumnya ada.");
             }
-            if (backup != null && !backup.delete()) {
-                // The new file is already safely installed; stale backup is harmless and hidden from the explorer.
+            DocumentFile installed = parent.findFile(name);
+            if (installed == null || !installed.isFile()) {
+                throw new IllegalStateException("Penyedia melaporkan penyimpanan berhasil, tetapi file hasil tidak dapat diverifikasi. Cadangan lama dipertahankan bila tersedia.");
+            }
+            if (backupName != null) {
+                DocumentFile backup = parent.findFile(backupName);
+                if (backup != null) backup.delete();
+                backupName = null;
             }
         } catch (Exception error) {
-            if (temporary.exists()) temporary.delete();
-            if (backup != null && backup.exists() && parent.findFile(name) == null) backup.renameTo(name);
+            try {
+                if (temporary.exists() && !temporary.delete() && temporary.exists()) {
+                    error.addSuppressed(new IllegalStateException("File sementara gagal dibersihkan: " + temporary.getName()));
+                }
+            } catch (Exception cleanupError) {
+                error.addSuppressed(cleanupError);
+            }
+            if (backupName != null) {
+                try {
+                    if (parent.findFile(name) == null && !restoreBackup(parent, backupName, name)) {
+                        error.addSuppressed(new IllegalStateException(
+                                "Pemulihan file lama belum berhasil diverifikasi. Cadangan masih mungkin tersedia sebagai " + backupName + "."));
+                    }
+                } catch (Exception restoreError) {
+                    error.addSuppressed(restoreError);
+                }
+            }
             throw error;
         }
+    }
+
+    private boolean restoreBackup(DocumentFile parent, String backupName, String originalName) {
+        if (parent.findFile(originalName) != null) return false;
+        DocumentFile backup = parent.findFile(backupName);
+        if (backup == null || !backup.isFile() || !backup.renameTo(originalName)) return false;
+        DocumentFile restored = parent.findFile(originalName);
+        return restored != null && restored.isFile();
+    }
+
+    private DocumentFile resolveParent(String[] segments) throws Exception {
+        DocumentFile cursor = projectDirectory;
+        for (int i = 0; i < segments.length - 1; i++) {
+            DocumentFile next = cursor.findFile(segments[i]);
+            if (next == null || !next.isDirectory()) {
+                throw new IllegalStateException("Folder induk tidak dapat ditemukan saat mengubah nama");
+            }
+            cursor = next;
+        }
+        return cursor;
+    }
+
+    private DocumentFile renameAndResolve(DocumentFile parent, DocumentFile source,
+                                          String newName, boolean directory) throws Exception {
+        if (!source.renameTo(newName)) {
+            throw new IllegalStateException("Penyedia penyimpanan gagal mengubah nama");
+        }
+        DocumentFile renamed = parent.findFile(newName);
+        if (renamed == null || (directory ? !renamed.isDirectory() : !renamed.isFile())) {
+            throw new IllegalStateException(
+                    "Penyedia melaporkan perubahan nama berhasil, tetapi hasilnya tidak dapat diverifikasi. "
+                            + "Periksa isi folder sebelum mencoba rename lagi.");
+        }
+        return renamed;
     }
 
     void rename(String path, String newPath, boolean folder) throws Exception {
@@ -340,9 +416,10 @@ final class SafProjectStorage {
         }
         DocumentFile source = resolve(path);
         if (source == null || (folder ? !source.isDirectory() : !source.isFile())) throw new IllegalArgumentException(folder ? "Folder tidak ditemukan" : "File tidak ditemukan");
-        DocumentFile parent = source.getParentFile();
-        if (parent == null || parent.findFile(targetParts[targetParts.length - 1]) != null) throw new IllegalArgumentException("Nama tujuan sudah digunakan");
-        if (!source.renameTo(targetParts[targetParts.length - 1])) throw new IllegalStateException("Penyedia penyimpanan gagal mengubah nama");
+        DocumentFile parent = resolveParent(sourceParts);
+        String targetName = targetParts[targetParts.length - 1];
+        if (parent.findFile(targetName) != null) throw new IllegalArgumentException("Nama tujuan sudah digunakan");
+        renameAndResolve(parent, source, targetName, folder);
     }
 
     JSONArray deleteFile(String path) throws Exception {
@@ -359,11 +436,25 @@ final class SafProjectStorage {
         List<DocumentFile> entries = new ArrayList<>();
         int[] count = {0};
         collectDelete(folder, path, deleted, entries, count, 0);
-        for (DocumentFile entry : entries) {
-            if (!entry.delete()) throw new IllegalStateException("Tidak dapat menghapus " + entry.getName());
+        deleteCollectedEntries(entries, "folder " + path);
+        if (!folder.delete()) {
+            throw new IllegalStateException("Isi folder sudah dihapus, tetapi folder masih tersisa: " + path);
         }
-        if (!folder.delete()) throw new IllegalStateException("Tidak dapat menghapus folder");
         return deleted;
+    }
+
+    private void deleteCollectedEntries(List<DocumentFile> entries, String description) throws Exception {
+        int deletedCount = 0;
+        for (DocumentFile entry : entries) {
+            String entryName = entry.getName() == null ? "(nama tidak diketahui)" : entry.getName();
+            if (!entry.delete()) {
+                throw new IllegalStateException(
+                        "Penghapusan " + description + " terhenti: " + deletedCount + " dari "
+                                + entries.size() + " entri berhasil dihapus. Entri bermasalah: "
+                                + entryName + ". Periksa sisa isi folder sebelum mencoba lagi.");
+            }
+            deletedCount++;
+        }
     }
 
     private void collectDelete(DocumentFile directory, String path, JSONArray deleted,
@@ -394,16 +485,19 @@ final class SafProjectStorage {
                 if (directory == null) throw new IllegalStateException("Tidak dapat menyalin folder " + child.getName());
                 copySeedDirectory(child, directory, depth + 1, count, total);
             } else if (child.isFile()) {
-                if (child.length() > 10L * 1024L * 1024L) throw new IllegalArgumentException("File terlalu besar untuk dipindahkan");
-                total[0] += child.length();
-                if (total[0] > 50L * 1024L * 1024L) throw new IllegalArgumentException("Ukuran proyek melebihi 50 MB");
                 DocumentFile file = target.createFile(mimeType(child.getName()), child.getName());
                 if (file == null) throw new IllegalStateException("Tidak dapat menyalin file " + child.getName());
                 try (InputStream input = new FileInputStream(child);
                      OutputStream output = resolver.openOutputStream(file.getUri(), "wt")) {
                     if (output == null) throw new IllegalStateException("Penyedia penyimpanan tidak dapat menulis file");
-                    byte[] buffer = new byte[8192]; int read;
-                    while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+                    byte[] buffer = new byte[8192]; int read; long fileBytes = 0L;
+                    while ((read = input.read(buffer)) != -1) {
+                        fileBytes += read;
+                        total[0] += read;
+                        if (fileBytes > 10L * 1024L * 1024L) throw new IllegalArgumentException("File terlalu besar untuk dipindahkan");
+                        if (total[0] > 50L * 1024L * 1024L) throw new IllegalArgumentException("Ukuran proyek melebihi 50 MB");
+                        output.write(buffer, 0, read);
+                    }
                 }
             }
         }
@@ -582,14 +676,17 @@ final class SafProjectStorage {
                 if (!target.mkdir() && !target.isDirectory()) throw new IllegalStateException("Tidak dapat menyalin folder proyek");
                 copyDocumentDirectory(child, target, depth + 1, count, total);
             } else if (child.isFile()) {
-                if (child.length() > 10L * 1024L * 1024L) throw new IllegalArgumentException("File terlalu besar untuk dipindahkan");
-                total[0] += child.length();
-                if (total[0] > 50L * 1024L * 1024L) throw new IllegalArgumentException("Ukuran proyek melebihi 50 MB");
                 try (InputStream input = resolver.openInputStream(child.getUri());
                      OutputStream output = new java.io.FileOutputStream(target)) {
                     if (input == null) throw new IllegalStateException("Tidak dapat membaca file proyek");
-                    byte[] buffer = new byte[8192]; int read;
-                    while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+                    byte[] buffer = new byte[8192]; int read; long fileBytes = 0L;
+                    while ((read = input.read(buffer)) != -1) {
+                        fileBytes += read;
+                        total[0] += read;
+                        if (fileBytes > 10L * 1024L * 1024L) throw new IllegalArgumentException("File terlalu besar untuk dipindahkan");
+                        if (total[0] > 50L * 1024L * 1024L) throw new IllegalArgumentException("Ukuran proyek melebihi 50 MB");
+                        output.write(buffer, 0, read);
+                    }
                 }
             }
         }

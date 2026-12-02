@@ -8,7 +8,9 @@ import { html } from "@codemirror/lang-html";
 import { css } from "@codemirror/lang-css";
 import { javascript } from "@codemirror/lang-javascript";
 import { createSaveController } from "./save-controller.mjs";
+import { createRequestGuard } from "./request-guard.mjs";
 import { mountDictionary } from "./dictionary.js";
+import { buildProjectTree, filterProjectTree, getProjectTreeIcon, isActiveProjectFilePath } from "./project-tree.mjs";
 
 let entryPath = "index.html";
 let suppressEditorChange = false;
@@ -75,7 +77,14 @@ const activeEditorFile = document.querySelector("#active-editor-file");
 const activeLanguage = document.querySelector("#active-language");
 const newFileForm = document.querySelector("#new-file-form");
 const newFileName = document.querySelector("#new-file-name");
+const projectTreeSearch = document.querySelector("#project-tree-search");
+const projectTreeHiddenToggle = document.querySelector("#project-tree-hidden-toggle");
+const projectTreeRefresh = document.querySelector("#project-tree-refresh");
+let currentProjectFiles = [];
+let showHiddenProjectFiles = true;
 const pendingRequests = new Map();
+const fileListRequests = createRequestGuard();
+const activeFileRequests = createRequestGuard();
 let requestSequence = 0;
 let previewTimer = 0;
 let editor;
@@ -326,10 +335,11 @@ function formatFileSize(bytes) {
 }
 
 const expandedProjectFolders = new Set();
-let initializedTreeFolders = false;
+let fileTreeItemId = 0;
 
 function renderFileList(files) {
   filesList.replaceChildren();
+  filesList.classList.add("project-file-tree", "show-indent-guide");
   if (!files.length) {
     const empty = document.createElement("div");
     empty.className = "files-empty";
@@ -338,33 +348,63 @@ function renderFileList(files) {
     return;
   }
 
-  const root = { children: [] };
-  const nodes = new Map([["", root]]);
-  for (const file of files) {
-    const node = { ...file, children: [] };
-    const parentPath = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : "";
-    const parent = nodes.get(parentPath) || root;
-    parent.children.push(node);
-    nodes.set(file.path, node);
+  const fullTree = buildProjectTree(files);
+  const validFolders = new Set();
+  const collectFolderPaths = nodes => {
+    for (const node of nodes) {
+      if (node.type !== "folder") continue;
+      validFolders.add(node.path);
+      collectFolderPaths(node.children);
+    }
+  };
+  collectFolderPaths(fullTree);
+
+  const searchTerm = projectTreeSearch.value.trim();
+  const tree = filterProjectTree(fullTree, searchTerm, showHiddenProjectFiles);
+  projectTreeHiddenToggle.setAttribute("aria-pressed", String(showHiddenProjectFiles));
+  projectTreeHiddenToggle.textContent = showHiddenProjectFiles ? "Hidden: On" : "Hidden: Off";
+
+  if (!tree.length) {
+    const empty = document.createElement("div");
+    empty.className = "files-empty";
+    empty.textContent = searchTerm ? "Tidak ada file yang cocok." : "Tidak ada file yang ditampilkan.";
+    filesList.append(empty);
   }
 
-  function renderNode(node, depth) {
+  const renderNode = (node, depth, parent) => {
     const isFolder = node.type === "folder";
-    if (isFolder && depth === 0 && !initializedTreeFolders) {
-      expandedProjectFolders.add(node.path);
-    }
+    const forceExpanded = Boolean(searchTerm && isFolder && node.children.length);
+    const expanded = isFolder && (expandedProjectFolders.has(node.path) || forceExpanded);
+
     const row = document.createElement("div");
     row.className = "project-file-row" + (isFolder ? " project-folder-row" : "");
+    row.dataset.path = node.path;
+    row.dataset.type = isFolder ? "folder" : "file";
+
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "project-file" + (node.path === entryPath ? " active" : "");
+    button.className = "project-file" + (isFolder ? " folder" : "") + (isActiveProjectFilePath(node.path, entryPath) ? " active" : "");
     button.setAttribute("role", "listitem");
+    button.dataset.path = node.path;
+    button.dataset.type = isFolder ? "folder" : "file";
     button.style.setProperty("--tree-depth", String(depth));
+
     const icon = document.createElement("span");
-    icon.className = "project-file-icon" + (isFolder ? " folder" : "");
-    icon.textContent = isFolder
-      ? (expandedProjectFolders.has(node.path) ? "▾" : "▸") + " DIR"
-      : (node.name.includes(".") ? node.name.split(".").pop().slice(0, 4).toUpperCase() : "FILE");
+    const iconData = getProjectTreeIcon(node, expanded);
+    icon.className = "project-file-icon " + iconData.type;
+    icon.setAttribute("aria-hidden", "true");
+    if (isFolder) {
+      const disclosure = document.createElement("span");
+      disclosure.className = "project-tree-chevron";
+      disclosure.textContent = expanded ? "▾" : "▸";
+      const folderGlyph = document.createElement("span");
+      folderGlyph.className = "project-tree-folder-glyph";
+      icon.append(disclosure, folderGlyph);
+      button.setAttribute("aria-expanded", String(expanded));
+    } else {
+      icon.textContent = iconData.label;
+    }
+
     const info = document.createElement("span");
     info.className = "project-file-info";
     const name = document.createElement("span");
@@ -372,70 +412,133 @@ function renderFileList(files) {
     name.textContent = node.name;
     const meta = document.createElement("span");
     meta.className = "project-file-meta";
-    meta.textContent = isFolder ? node.children.length + " item · folder" : formatFileSize(Number(node.size) || 0);
+    meta.textContent = isFolder
+      ? node.children.length + (node.children.length === 1 ? " item" : " items")
+      : formatFileSize(Number(node.size) || 0);
     info.append(name, meta);
     button.append(icon, info);
+
+    let childContainer = null;
     if (isFolder) {
-      button.setAttribute("aria-expanded", String(expandedProjectFolders.has(node.path)));
+      const childId = "project-folder-" + (++fileTreeItemId);
+      button.setAttribute("aria-controls", childId);
+      childContainer = document.createElement("div");
+      childContainer.className = "project-folder-content";
+      childContainer.id = childId;
+      childContainer.setAttribute("role", "group");
+      childContainer.hidden = !expanded;
+
       button.addEventListener("click", () => {
-        if (expandedProjectFolders.has(node.path)) expandedProjectFolders.delete(node.path);
-        else expandedProjectFolders.add(node.path);
-        renderFileList(files);
+        const nextExpanded = childContainer.hidden;
+        if (nextExpanded) expandedProjectFolders.add(node.path);
+        else expandedProjectFolders.delete(node.path);
+        button.setAttribute("aria-expanded", String(nextExpanded));
+        icon.className = "project-file-icon " + getProjectTreeIcon(node, nextExpanded).type;
+        icon.querySelector(".project-tree-chevron").textContent = nextExpanded ? "▾" : "▸";
+        childContainer.hidden = !nextExpanded;
+
+        if (nextExpanded && childContainer.dataset.rendered !== "true") {
+          if (node.children.length) {
+            const fragment = document.createDocumentFragment();
+            for (const child of node.children) renderNode(child, depth + 1, fragment);
+            childContainer.append(fragment);
+          } else {
+            const emptyFolder = document.createElement("div");
+            emptyFolder.className = "project-folder-empty";
+            emptyFolder.textContent = "Folder kosong";
+            childContainer.append(emptyFolder);
+          }
+          childContainer.dataset.rendered = "true";
+        }
       });
     } else {
       button.addEventListener("click", () => { void openProjectFile(node.path); });
     }
-    row.append(button);
 
-    const actions = document.createElement("span");
-    actions.className = "project-file-actions";
-    if (isFolder) {
-      const add = document.createElement("button");
-      add.type = "button";
-      add.textContent = "+";
-      add.setAttribute("aria-label", "Create file in " + node.name);
-      add.addEventListener("click", event => {
+    row.append(button);
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "project-file-more";
+    more.textContent = "⋯";
+    more.setAttribute("aria-label", "More actions for " + (isFolder ? "folder " : "file ") + node.name);
+    more.setAttribute("aria-expanded", "false");
+    const menu = document.createElement("div");
+    menu.className = "project-file-menu";
+    menu.hidden = true;
+
+    const addAction = (label, action, ariaLabel = label) => {
+      const control = document.createElement("button");
+      control.type = "button";
+      control.textContent = label;
+      control.setAttribute("aria-label", ariaLabel);
+      control.addEventListener("click", event => {
         event.stopPropagation();
+        menu.hidden = true;
+        more.setAttribute("aria-expanded", "false");
+        action();
+      });
+      menu.append(control);
+    };
+
+    if (isFolder) {
+      addAction("New file here", () => {
         newFileName.value = node.path + "/";
         newFileName.focus();
         filesFooter.textContent = "Masukkan nama file untuk membuatnya di folder " + node.path + ".";
       });
-      actions.append(add);
     }
-    const rename = document.createElement("button");
-    rename.type = "button";
-    rename.textContent = "Rename";
-    rename.setAttribute("aria-label", "Rename " + (isFolder ? "folder " : "file ") + node.name);
-    rename.addEventListener("click", event => {
-      event.stopPropagation();
+    addAction("Rename", () => {
       if (isFolder) void renameProjectFolder(node.path);
       else void renameProjectFile(node.path);
     });
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.textContent = "×";
-    remove.setAttribute("aria-label", "Delete " + (isFolder ? "folder " : "file ") + node.name);
-    remove.addEventListener("click", event => {
-      event.stopPropagation();
+    addAction("Delete", () => {
       if (isFolder) void deleteProjectFolder(node.path, files);
       else void deleteProjectFile(node.path);
     });
-    actions.append(rename, remove);
-    row.append(actions);
-    filesList.append(row);
 
-    if (isFolder && expandedProjectFolders.has(node.path)) {
-      for (const child of node.children) renderNode(child, depth + 1);
+    more.addEventListener("click", event => {
+      event.stopPropagation();
+      const open = menu.hidden;
+      filesList.querySelectorAll(".project-file-menu").forEach(item => { item.hidden = true; });
+      filesList.querySelectorAll(".project-file-more").forEach(item => item.setAttribute("aria-expanded", "false"));
+      menu.hidden = !open;
+      more.setAttribute("aria-expanded", String(open));
+    });
+    row.append(more, menu);
+    parent.append(row);
+
+    if (isFolder) {
+      parent.append(childContainer);
+      if (expanded) {
+        if (node.children.length) {
+          const fragment = document.createDocumentFragment();
+          for (const child of node.children) renderNode(child, depth + 1, fragment);
+          childContainer.append(fragment);
+        } else {
+          const emptyFolder = document.createElement("div");
+          emptyFolder.className = "project-folder-empty";
+          emptyFolder.textContent = "Folder kosong";
+          childContainer.append(emptyFolder);
+        }
+        childContainer.dataset.rendered = "true";
+      }
     }
-  }
+  };
 
-  for (const node of root.children) renderNode(node, 0);
-  initializedTreeFolders = true;
+  const fragment = document.createDocumentFragment();
+  for (const node of tree) renderNode(node, 0, fragment);
+  filesList.append(fragment);
+
+  for (const path of expandedProjectFolders) {
+    if (!validFolders.has(path)) expandedProjectFolders.delete(path);
+  }
 }
 
-async function refreshProjectList() {
+
+async function refreshProjectList(requestId = null) {
   try {
     const result = await nativeRequest("list-projects");
+    if (requestId !== null && !fileListRequests.isCurrent(requestId)) return false;
     const projects = Array.isArray(result.projects) ? result.projects : [];
     if (result.projectName) currentProjectName = result.projectName;
     if (result.projectToken) currentProjectToken = result.projectToken;
@@ -455,29 +558,39 @@ async function refreshProjectList() {
     projectNewButton.disabled = projects.length >= 100;
     try {
       const storage = await nativeRequest("storage-info");
+      if (requestId !== null && !fileListRequests.isCurrent(requestId)) return false;
       if (storage.location) storageLocation.textContent = storage.location;
     } catch (_) {}
+    return true;
   } catch (error) {
+    if (requestId !== null && !fileListRequests.isCurrent(requestId)) return false;
     projectSelect.disabled = true;
     projectRenameButton.disabled = true;
     projectDeleteButton.disabled = true;
     filesFooter.textContent = error.message || "Daftar proyek tidak dapat dibaca.";
+    return false;
   }
 }
 
 async function refreshFileList() {
+  const requestId = fileListRequests.begin();
+  const requestedProject = currentProjectName;
   filesList.replaceChildren();
   const loading = document.createElement("div");
   loading.className = "files-empty";
   loading.textContent = "Memuat file proyek...";
   filesList.append(loading);
   try {
-    await refreshProjectList();
+    const projectListCurrent = await refreshProjectList(requestId);
+    if (!projectListCurrent || !fileListRequests.isCurrent(requestId) || currentProjectName !== requestedProject) return;
     const result = await nativeRequest("list-files");
+    if (!fileListRequests.isCurrent(requestId) || currentProjectName !== requestedProject) return;
     const files = Array.isArray(result.files) ? result.files : [];
+    currentProjectFiles = files;
     renderFileList(files);
     filesFooter.textContent = files.length + " item · Maksimal 300 entri, kedalaman folder 8 tingkat";
   } catch (error) {
+    if (!fileListRequests.isCurrent(requestId)) return;
     filesList.replaceChildren();
     const message = document.createElement("div");
     message.className = "files-error";
@@ -487,6 +600,8 @@ async function refreshFileList() {
 }
 
 function loadProjectEntry(projectName, content, savedContent, projectToken) {
+  fileListRequests.invalidate();
+  activeFileRequests.invalidate();
   currentProjectName = projectName;
   if (projectToken) currentProjectToken = projectToken;
   entryPath = "index.html";
@@ -506,7 +621,6 @@ function loadProjectEntry(projectName, content, savedContent, projectToken) {
     setSaveStatus("saved", "Saved");
   }
   expandedProjectFolders.clear();
-  initializedTreeFolders = false;
   renderPreview();
 }
 
@@ -515,6 +629,8 @@ async function switchProject(name) {
   const previousProject = currentProjectName;
   const previousToken = currentProjectToken;
   let nativeSwitched = false;
+  fileListRequests.invalidate();
+  activeFileRequests.invalidate();
   projectSelect.disabled = true;
   try {
     await saveController.flushNow();
@@ -546,6 +662,7 @@ async function switchProject(name) {
     currentProjectToken = previousToken;
     projectNameLabel.textContent = previousProject;
     projectSelect.value = previousProject;
+    renderFileList(currentProjectFiles);
   } finally {
     projectSelect.disabled = false;
   }
@@ -679,11 +796,16 @@ projectDeleteButton.addEventListener("click", () => { void deleteActiveProject()
 
 async function openProjectFile(path) {
   if (path === entryPath) {
+    activeFileRequests.invalidate();
     setFilesOpen(false);
     return;
   }
+  const requestId = activeFileRequests.begin();
+  const requestedProject = currentProjectName;
+  const requestedProjectToken = currentProjectToken;
   try {
     await saveController.flushNow();
+    if (!activeFileRequests.isCurrent(requestId) || currentProjectName !== requestedProject || currentProjectToken !== requestedProjectToken) return;
     const snapshot = saveController.getSnapshot();
     if (snapshot.savedRevision !== snapshot.revision) {
       setSaveStatus("error", "Save failed · file tidak dibuka");
@@ -691,6 +813,7 @@ async function openProjectFile(path) {
       return;
     }
     const result = await nativeRequest("read-file", { path });
+    if (!activeFileRequests.isCurrent(requestId) || currentProjectName !== requestedProject || currentProjectToken !== requestedProjectToken) return;
     const savedContent = result.content || "";
     let draft = null;
     try { draft = localStorage.getItem(recoveryStorageKey(path)); } catch (_) {}
@@ -719,6 +842,7 @@ async function openProjectFile(path) {
     setFilesOpen(false);
     renderFileListFromCurrent();
   } catch (error) {
+    if (!activeFileRequests.isCurrent(requestId)) return;
     suppressEditorChange = false;
     setSaveStatus("error", "Open failed");
     filesFooter.textContent = error.message || "Tidak dapat membuka file.";
@@ -894,7 +1018,7 @@ async function deleteProjectFolder(path, files) {
 function renderFileListFromCurrent() {
   for (const button of filesList.querySelectorAll(".project-file")) {
     const name = button.querySelector(".project-file-name");
-    button.classList.toggle("active", Boolean(name && name.textContent === entryPath));
+    button.classList.toggle("active", isActiveProjectFilePath(button.dataset.path, entryPath));
   }
 }
 
@@ -910,6 +1034,13 @@ filesToggle.addEventListener("click", () => {
   void refreshFileList();
 });
 document.querySelector("#files-close").addEventListener("click", () => setFilesOpen(false));
+projectTreeSearch.addEventListener("input", () => renderFileList(currentProjectFiles));
+projectTreeHiddenToggle.addEventListener("click", () => {
+  showHiddenProjectFiles = !showHiddenProjectFiles;
+  renderFileList(currentProjectFiles);
+});
+projectTreeRefresh.addEventListener("click", () => { void refreshFileList(); });
+
 document.querySelector("#dictionary-toggle").addEventListener("click", () => setFilesOpen(false));
 newFileForm.addEventListener("submit", event => {
   event.preventDefault();
